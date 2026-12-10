@@ -6,7 +6,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="theme-color" content="#f3f4f6">
-  <title>HausBudget 1.9.2</title>
+  <title>HausBudget 1.9.3</title>
   <style>
     :root{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","Segoe UI",sans-serif;color:#0f172a;background:#eef2f7;--primary:#2563eb;--muted:#64748b;--border:#dbe3ee}
     *{box-sizing:border-box}
@@ -105,10 +105,15 @@
     .hb-filter-toggle input{width:18px;height:18px;flex-shrink:0;accent-color:#2563eb}
     .hb-filter-info{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:4px 12px;font-size:12px}
     .hb-filter-total strong{font-variant-numeric:tabular-nums;color:#1e54b3;white-space:nowrap}
+    .hb-plan-trace{margin:0 0 7px;font-size:12px}
+    .hb-plan-trace summary{padding:5px 0;color:#1e54b3;cursor:pointer;font-weight:650}
+    .hb-plan-trace-body{padding:6px 9px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:9px}
+    .hb-plan-trace-body .reserve-line{font-size:12px;gap:8px}
+    .hb-plan-trace-body strong{white-space:nowrap}
   </style>
 </head>
 <body>
-<header><div class="header-row"><div class="brand"><div class="brand-icon">⌂</div><div><h1>HausBudget</h1><div class="subtitle" id="projectTitle"></div></div></div><div><div class="version-chip">v1.9.2</div><div class="subtitle" id="lastSavedText" style="text-align:right;margin-top:4px"></div></div></div></header>
+<header><div class="header-row"><div class="brand"><div class="brand-icon">⌂</div><div><h1>HausBudget</h1><div class="subtitle" id="projectTitle"></div></div></div><div><div class="version-chip">v1.9.3</div><div class="subtitle" id="lastSavedText" style="text-align:right;margin-top:4px"></div></div></div></header>
 
 <main>
   <section id="dashboard"></section>
@@ -125,7 +130,7 @@
 
 <script>
 const STORAGE_KEY="hausbudget_demo_v1";
-const APP_VERSION="1.9.2";
+const APP_VERSION="1.9.3";
 const VERSION_KEY="hausbudget_app_version";
 const BACKUP_REMINDER_DAYS=14;
 const BACKUP_STORE="backups";
@@ -442,6 +447,30 @@ const budgetBreakdown=()=>{
   return {buffer,baseline,deviations,calculated:buffer+baseline+deviations.reduce((sum,x)=>sum+x.delta,0)};
 };
 const signedEuro=n=>(n>=0?"+ ":"− ")+euro(Math.abs(n));
+function renderPlanTrace(baseline){
+  const adjustments=data.categories.flatMap(c=>{
+    const current=cents(c.planned);
+    const planChange=c.originalBudget==null?0:cents(c.originalBudget)-current;
+    const discount=Math.max(0,current-cents(effectivePlanned(c)));
+    return [
+      ...(planChange?[{name:c.name,label:planChange>0?"Planpreis gesenkt":"Planpreis erhöht",amount:planChange}]:[]),
+      ...(discount?[{name:c.name,label:c.discountLabel?"Nachlass: "+c.discountLabel:"Nachlass im Planbudget",amount:discount}]:[])
+    ];
+  });
+  const start=cents(baseline)-adjustments.reduce((sum,x)=>sum+x.amount,0);
+  const line=(label,amount,reason="")=>`<div class="reserve-line"><span>${esc(label)}${reason?`<span class="muted" style="display:block">${esc(reason)}</span>`:""}</span><strong>${amount?signedEuro(amount/100):euro(0)}</strong></div>`;
+  const title=adjustments.length===1?"Aufschlüsselung: "+adjustments[0].name:"Nachlässe und Planpreisänderungen anzeigen";
+  if(!adjustments.length){
+    if(!cents(baseline))return "";
+    return `<details class="hb-plan-trace"><summary>Wie entsteht die Differenz?</summary><div class="hb-plan-trace-body">Gesamtbudget minus aktuelle Planbudgets und eingeplante Puffer. Für diese Differenz ist kein Nachlass oder früherer Planpreis erfasst.</div></details>`;
+  }
+  return `<details class="hb-plan-trace"><summary>${esc(title)}</summary><div class="hb-plan-trace-body">
+    ${line("Differenz vor diesen Planänderungen",start)}
+    ${adjustments.map(x=>line(x.name,x.amount,x.label)).join("")}
+    ${line("Differenz im Planbudget",cents(baseline))}
+    <div class="muted">Nur die Herleitung der Zeile oben. Diese Beträge werden nicht nochmals addiert.</div>
+  </div></details>`;
+}
 
 const esc=s=>String(s??"").replace(/[&<>"']/g,m=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[m]));
 
@@ -624,7 +653,8 @@ function renderDashboard(){
       <details style="margin-top:14px;border-top:1px solid #e2e8f0;padding-top:12px" open>
         <summary style="font-weight:700;cursor:pointer">So setzt sich der Betrag zusammen</summary>
         <div class="reserve-line"><span>Ursprünglicher Puffer</span><strong>${euro(breakdown.buffer)}</strong></div>
-        ${Math.abs(breakdown.baseline)>0.005?`<div class="reserve-line"><span>Weitere Differenz zwischen Gesamtbudget und Planposten</span><strong>${signedEuro(breakdown.baseline)}</strong></div>`:""}
+        ${Math.abs(breakdown.baseline)>0.005?`<div class="reserve-line" id="hbPlanDifference"><span>Differenz im Planbudget</span><strong>${signedEuro(breakdown.baseline)}</strong></div>`:""}
+        ${renderPlanTrace(breakdown.baseline)}
         ${breakdown.deviations.map(x=>`<div class="reserve-line"><span>${esc(x.name)}</span><strong class="${x.delta>=0?"ok":"over"}">${signedEuro(x.delta)}</strong></div>`).join("")}
         <div class="reserve-line" style="border-top:1px solid #cbd5e1;padding-top:10px"><span><strong>Frei verfügbar (Saldo)</strong></span><strong>${euro(breakdown.calculated)}</strong></div>
         <div class="muted" style="font-size:12px;margin-top:8px">Plus bedeutet Einsparung, Minus bedeutet Mehrkosten. Grundlage sind die aktuellen Postenbudgets und die Kostenprognose; der ursprüngliche Puffer wird nur einmal gezählt.</div>
@@ -639,7 +669,7 @@ function renderDashboard(){
       <div class="metric"><strong>${euro(Math.max(0,free))}</strong><span class="muted">Frei verfügbar</span></div>
     </div>
 
-    ${totalDiscounts()>0?`<div class="card"><div class="section-title"><h2>Nachlässe und Gutschriften</h2>${helpButton("discounts")}</div><div class="reserve-line"><span>Ursprüngliche Planpreise</span><strong>${euro(totalGrossPlanned())}</strong></div><div class="reserve-line"><span>Nachlässe / Gutschriften</span><strong class="ok">− ${euro(totalDiscounts())}</strong></div><div class="reserve-line"><span>Effektive Planbudgets</span><strong>${euro(totalPlanned())}</strong></div></div>`:""}
+    ${totalDiscounts()>0?`<div class="card"><div class="section-title"><h2>Nachlässe und Gutschriften</h2>${helpButton("discounts")}</div><div class="reserve-line"><span>Planpreise vor Nachlässen</span><strong>${euro(totalGrossPlanned())}</strong></div><div class="reserve-line"><span>Nachlässe / Gutschriften</span><strong class="ok">− ${euro(totalDiscounts())}</strong></div><div class="reserve-line"><span>Effektive Planbudgets</span><strong>${euro(totalPlanned())}</strong></div></div>`:""}
 
     <div class="card">
       <div class="section-title"><h2>Budgetampel</h2>${helpButton("budgetLight")}</div>
@@ -1991,6 +2021,6 @@ function exportCSV(){
 }
 initializeApp();
 </script>
-<!-- HausBudget 1.9.2: Posten und Belege -->
+<!-- HausBudget 1.9.3: Posten und Belege -->
 </body>
 </html>
