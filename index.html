@@ -6,7 +6,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="theme-color" content="#f3f4f6">
-  <title>HausBudget 1.8.1</title>
+  <title>HausBudget 1.9.0</title>
   <style>
     :root{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","Segoe UI",sans-serif;color:#0f172a;background:#eef2f7;--primary:#2563eb;--muted:#64748b;--border:#dbe3ee}
     *{box-sizing:border-box}
@@ -71,10 +71,34 @@
     .modal{position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:flex-end;z-index:20}
     .sheet{background:#f9fafb;width:100%;max-height:92vh;overflow:auto;border-radius:22px 22px 0 0;padding:18px}
     @media(min-width:700px){.modal{align-items:center;justify-content:center}.sheet{max-width:560px;border-radius:22px}}
+
+    .hb-post-header{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
+    .hb-basis{text-align:right;font-size:13px;font-weight:650}
+    .hb-track{margin:13px 0 11px;height:13px;position:relative;background:#e2e8f0;border-radius:20px;display:flex}
+    .hb-segment:first-child{border-radius:20px 0 0 20px}
+    .hb-segment.paid{background:#087e68}.hb-segment.open{background:#397be3}
+    .hb-segment.overrun{background:repeating-linear-gradient(135deg,#dc2626 0 6px,#fb7185 6px 12px)}
+    .hb-segment:last-of-type{border-radius:0 20px 20px 0}
+    .hb-marker{position:absolute;height:19px;width:2px;background:#1e293b;top:-3px;transform:translateX(-1px)}
+    .hb-post-figures{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
+    .hb-post-figures div{background:#f8fafc;border:1px solid #e1e8f1;border-radius:10px;padding:8px;font-size:12px;line-height:1.35}
+    .hb-post-figures strong{display:block;font-size:clamp(12px,3.55vw,16px);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+    .hb-post-figures .paid strong{color:#08725d}.hb-post-figures .open strong{color:#1e54b3}
+    .hb-expand{margin-top:11px;width:100%;text-align:left;box-shadow:none;background:none;border:0;color:#1e40af;padding:8px 0;font-size:13px}
+    .hb-booking{width:100%;text-align:left;color:#0f172a;background:#f8fafc;box-shadow:none}
+    .hb-doc-slot{padding:10px;margin:9px 0;border:1px solid #dbe3ee;border-radius:12px}
+    .hb-doc-slot .actions{margin:8px 0 0;flex-wrap:wrap}
+    .hb-doc-slot button{font-size:13px;padding:8px 10px}
+    .hb-doc-list{display:flex;gap:5px;flex-wrap:wrap;margin:6px 0}
+    .hb-doc-list button{max-width:100%;overflow-wrap:anywhere}
+    .hb-doc-slot label{margin:5px 0}
+    .hb-field-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+    .hb-check{display:flex;align-items:center;gap:8px}
+    .hb-check input{width:auto;margin:0}
   </style>
 </head>
 <body>
-<header><div class="header-row"><div class="brand"><div class="brand-icon">⌂</div><div><h1>HausBudget</h1><div class="subtitle" id="projectTitle"></div></div></div><div><div class="version-chip">v1.8.5</div><div class="subtitle" id="lastSavedText" style="text-align:right;margin-top:4px"></div></div></div></header>
+<header><div class="header-row"><div class="brand"><div class="brand-icon">⌂</div><div><h1>HausBudget</h1><div class="subtitle" id="projectTitle"></div></div></div><div><div class="version-chip">v1.9.0</div><div class="subtitle" id="lastSavedText" style="text-align:right;margin-top:4px"></div></div></div></header>
 
 <main>
   <section id="dashboard"></section>
@@ -91,7 +115,7 @@
 
 <script>
 const STORAGE_KEY="hausbudget_demo_v1";
-const APP_VERSION="1.8.5";
+const APP_VERSION="1.9.0";
 const VERSION_KEY="hausbudget_app_version";
 const BACKUP_REMINDER_DAYS=14;
 const BACKUP_STORE="backups";
@@ -348,14 +372,41 @@ const paymentStatus=x=>{
   if(Number(x.amount)<0)return {key:"paid",label:"Gutschrift"};
   const amount=Number(x.amount)||0, allocated=allocatedPaid(x);
   if(x.paid&&allocated===0)return {key:"unassigned",label:"Bezahlt · Quelle offen"};
+  if(amount===0&&estimateCents(x)>0)return {key:"estimate",label:"Angebot · noch nicht berechnet"};
   if(allocated<=0)return {key:"open",label:"Offen"};
   if(allocated<amount)return {key:"partial",label:"Teilweise bezahlt"};
-  return {key:"paid",label:"Bezahlt"};
+  return commitmentCents(x)>cents(amount)?{key:"partial",label:"Rechnungen bezahlt · Rest verplant"}:{key:"paid",label:"Bezahlt"};
 };
 const totalEquityUsed=()=>data.expenses.reduce((s,x)=>s+(Number(x.equityPaid)||0),0);
 const totalLoanUsed=()=>data.expenses.reduce((s,x)=>s+(Number(x.loanPaid)||0),0);
 const totalOpen=()=>data.expenses.reduce((s,x)=>s+openAmount(x),0);
-const categoryForecast=c=>Math.max(effectivePlanned(c),plannedActual(c.id))+additionalActual(c.id);
+// Only the selected estimate is counted. An invoice is never added on top of it.
+const cents=n=>Math.round((Number(n)||0)*100);
+const nonnegativeCents=n=>Math.max(0,cents(n));
+const estimateCents=x=>nonnegativeCents(x.selectedOfferAmount);
+function commitmentCents(x){
+  const invoice=cents(x.amount);
+  if(invoice<0||x.finalInvoice===true)return invoice;
+  return Math.max(invoice,estimateCents(x));
+}
+function categoryForecast(c){
+  const rows=data.expenses.filter(x=>x.categoryId===c.id);
+  const included=rows.filter(x=>!x.isAdditional).reduce((s,x)=>s+commitmentCents(x),0);
+  const extra=rows.filter(x=>x.isAdditional).reduce((s,x)=>s+commitmentCents(x),0);
+  return (Math.max(cents(effectivePlanned(c)),included)+extra)/100;
+}
+function postFigures(c){
+  const rows=data.expenses.filter(x=>x.categoryId===c.id);
+  const original=c.originalBudget==null?null:nonnegativeCents(c.originalBudget);
+  const basis=original??nonnegativeCents(effectivePlanned(c));
+  const paid=rows.reduce((s,x)=>s+nonnegativeCents(paidAmount(x)),0);
+  const gross=rows.reduce((s,x)=>s+Math.max(0,commitmentCents(x)),0);
+  const credits=rows.reduce((s,x)=>s+Math.max(0,-commitmentCents(x)),0);
+  // A credit may reduce open costs, but does not reduce money already paid.
+  const exposure=Math.max(paid,gross-credits);
+  return {original,basis,paid,open:exposure-paid,free:Math.max(0,basis-exposure),
+    over:Math.max(0,exposure-basis),creditBalance:Math.max(0,paid-gross+credits),credits,exposure};
+}
 const forecastTotal=()=>data.categories.reduce((sum,c)=>sum+categoryForecast(c),0);
 const freeCapital=()=>Number(data.totalBudget||0)-forecastTotal();
 const plannedBufferTotal=()=>Math.max(0,(Number(data.financingBuffer)||0)+(Number(data.miscReserve)||0));
@@ -606,35 +657,45 @@ function renderDashboard(){
 }
 let expandedCategoryId="";
 function toggleCategoryBookings(id){expandedCategoryId=expandedCategoryId===id?"":id;renderCategories()}
+
+function postBar(f){
+  const scale=Math.max(1,f.basis,f.exposure)*(f.over>0?1.035:1);
+  const paid=Math.min(f.paid,f.basis), open=Math.min(f.open,Math.max(0,f.basis-paid));
+  const part=(n,k)=>n?`<span class="hb-segment ${k}" style="width:${n/scale*100}%"></span>`:"";
+  return `<div class="hb-track" aria-hidden="true">${part(paid,"paid")}${part(open,"open")}${part(f.over,"overrun")}${f.basis>0?`<i class="hb-marker" style="left:${f.basis/scale*100}%"></i>`:""}</div>`;
+}
 function renderCategories(){
   categories.innerHTML=`
     <div class="section-title"><h2>Budgetposten</h2></div>
     <div class="actions"><button onclick="openCategory()">Posten hinzufügen</button></div>
     ${data.categories.map(c=>{
-      const effective=effectivePlanned(c);
-      const a=actual(c.id);
-      const extraBookings=additionalActual(c.id);
-      const categoryPlan=categoryForecast(c);
-      const p=Math.min(100,Math.round(categoryPlan/Math.max(1,effective)*100));
-      const bookings=data.expenses.filter(x=>x.categoryId===c.id).sort((x,y)=>y.date.localeCompare(x.date));
-      const expanded=expandedCategoryId===c.id;
-      return `<div class="card category-card">
-        <div onclick="toggleCategoryBookings('${c.id}')">
-          <div style="display:flex;justify-content:space-between;gap:12px">
-            <div><strong>${esc(c.name)}</strong><div class="muted">${esc(c.status)}</div></div>
-            <div style="text-align:right"><strong>${euro(categoryPlan)}</strong><div class="muted">Prognose · effektiv geplant ${euro(effective)}</div>${extraBookings>0?`<div class="muted">davon ${euro(extraBookings)} Nachträge</div>`:""}</div>
-          </div>
-          ${(Number(c.discount)||0)>0?`
-            <div class="discount-line"><span>Planpreis ${euro(c.planned)}</span><span class="discount-value">− ${euro(c.discount)}</span></div>
-            <div class="effective-budget">${esc(c.discountLabel||"Nachlass/Gutschrift")}: Effektiv ${euro(effective)}</div>`:""}
-          <div class="progress" style="margin-top:10px"><div class="bar" style="width:${p}%;background:${categoryPlan>effective?'linear-gradient(90deg,#ef4444,#dc2626)':'linear-gradient(90deg,#3b82f6,#2563eb)'}"></div></div>
-          <div class="muted" style="margin-top:8px">${bookings.length} Buchung${bookings.length===1?'':'en'} · ${expanded?'▲ schließen':'▼ anzeigen'}</div>
+      const f=postFigures(c), effective=effectivePlanned(c), forecast=categoryForecast(c);
+      const bookings=data.expenses.filter(x=>x.categoryId===c.id).sort((a,b)=>String(b.date||"").localeCompare(String(a.date||"")));
+      const expanded=expandedCategoryId===c.id, id=hbArg(c.id);
+      return `<article class="card category-card">
+        <div class="hb-post-header">
+          <div><strong>${esc(c.name)}</strong><div class="muted">${esc(c.status)}</div></div>
+          <div class="hb-basis">${f.original===null?`<span class="muted">Ursprungsbudget nicht erfasst</span><br>${euro(f.basis/100)} aktuelles Planbudget`:`${euro(f.original/100)}<br><span class="muted">ursprünglich geplant</span>`}</div>
         </div>
+        ${postBar(f)}
+        <div class="hb-post-figures">
+          <div class="paid"><strong>${euro(f.paid/100)}</strong>Bezahlt</div>
+          <div class="open"><strong>${euro(f.open/100)}</strong>Verplant, noch offen</div>
+          <div><strong>${euro(f.free/100)}</strong>Noch nicht verplant</div>
+        </div>
+        ${f.over?`<div class="over" style="margin-top:8px"><strong>${euro(f.over/100)} über ${f.original===null?"aktuellem Planbudget":"ursprünglichem Budget"}</strong></div>`:""}
+        ${f.credits?`<div class="muted" style="margin-top:6px">Gutschriften: ${euro(f.credits/100)}${f.creditBalance?` · ${euro(f.creditBalance/100)} verbleiben als Verrechnung oder Erstattung; nicht als Zahlung abgezogen.`:""}</div>`:""}
+        <button type="button" class="hb-expand" aria-expanded="${expanded}" onclick="toggleCategoryBookings(${id})">${expanded?"▴ Ausgaben und Belege schließen":"▾ Ausgaben und Belege anzeigen"} · ${bookings.length}</button>
         ${expanded?`<div class="booking-list">
-          ${bookings.length?bookings.map(x=>`<div class="booking-mini" onclick="openExpense('${x.id}')"><div><strong>${esc(x.title)}</strong><div class="muted">${new Date(x.date+'T12:00:00').toLocaleDateString('de-DE')}${x.company?' · '+esc(x.company):''} · ${paymentStatus(x).label}${Number(x.amount)<0?' · Gutschrift':(x.isAdditional?' · zusätzlicher Nachtrag':'')}</div></div><strong>${euro(x.amount)}</strong></div>`).join(''):'<div class="empty">Noch keine Buchungen vorhanden.</div>'}
-          <div class="actions"><button class="secondary" onclick="openCategory('${c.id}')">Posten bearbeiten</button><button onclick="openExpense('', '${c.id}')">Buchung hinzufügen</button></div>
-        </div>`:''}
-      </div>`;
+          <div class="muted">Aktuelles Planbudget ${euro(effective)} · Kostenprognose ${euro(forecast)}</div>
+          ${bookings.length?bookings.map(x=>{
+            const docs=expenseDocuments(x.id), offers=docs.filter(d=>d.category==="Angebote").length, invoices=docs.filter(d=>d.category==="Rechnungen").length;
+            const labels=[offers?`${offers} Angebot${offers===1?"":"e"}`:"",invoices?`${invoices} Rechnung${invoices===1?"":"en"}`:""].filter(Boolean);
+            return `<button type="button" class="booking-mini hb-booking" onclick="openExpense(${hbArg(x.id)})"><span><strong>${esc(x.title)}</strong><span class="muted" style="display:block">${esc(x.company?x.company+" · ":"")}${paymentStatus(x).label}${x.isAdditional&&cents(x.amount)>=0?" · Nachtrag":""}${labels.length?` · ${labels.join(" / ")}`:""}</span></span><strong>${euro(commitmentCents(x)/100)}</strong></button>`;
+          }).join(""):`<div class="empty">Noch keine Ausgaben erfasst.</div>`}
+          <div class="actions"><button class="secondary" onclick="openCategory(${id})">Posten bearbeiten</button><button onclick="openExpense('',${id})">Ausgabe hinzufügen</button></div>
+        </div>`:""}
+      </article>`;
     }).join("")}`;
 }
 let expenseSearchText="",expenseCategoryFilter="",expenseStatusFilter="all",expenseSort="date-desc",expenseDateFrom="",expenseDateTo="";
@@ -642,12 +703,12 @@ function normalizeSearch(v){return String(v||"").toLocaleLowerCase("de-DE").norm
 function updateExpenseSearch(v){expenseSearchText=v;renderExpenseResults()}
 function updateExpenseFilter(){expenseCategoryFilter=filterCategory.value;expenseStatusFilter=filterStatus.value;expenseSort=filterSort.value;expenseDateFrom=filterFrom.value;expenseDateTo=filterTo.value;renderExpenseResults()}
 function clearExpenseFilters(){expenseSearchText="";expenseCategoryFilter="";expenseStatusFilter="all";expenseSort="date-desc";expenseDateFrom="";expenseDateTo="";renderExpenses()}
-function filteredExpenses(){const q=normalizeSearch(expenseSearchText);let rows=[...data.expenses].filter(x=>{const c=data.categories.find(v=>v.id===x.categoryId);const ps=paymentStatus(x);const search=[c?.name,x.title,x.company,x.note,ps.label,x.amount,x.isAdditional?"zusätzlicher nachtrag nicht eingeplant":"im planbudget enthalten"].map(normalizeSearch).join(" ");return(!q||search.includes(q))&&(!expenseCategoryFilter||x.categoryId===expenseCategoryFilter)&&(expenseStatusFilter==="all"||(expenseStatusFilter==="paid"&&paymentStatus(x).key==="paid")||(expenseStatusFilter==="partial"&&paymentStatus(x).key==="partial")||(expenseStatusFilter==="open"&&paymentStatus(x).key==="open")||(expenseStatusFilter==="unassigned"&&paymentStatus(x).key==="unassigned"))&&(!expenseDateFrom||x.date>=expenseDateFrom)&&(!expenseDateTo||x.date<=expenseDateTo)});rows.sort((a,b)=>expenseSort==="date-asc"?a.date.localeCompare(b.date):expenseSort==="amount-desc"?Number(b.amount)-Number(a.amount):expenseSort==="amount-asc"?Number(a.amount)-Number(b.amount):expenseSort==="title"?a.title.localeCompare(b.title,"de"):b.date.localeCompare(a.date));return rows}
-function renderExpenses(){expenses.innerHTML=`<div class="section-title"><h2>Buchungen</h2>${helpButton("filters")}</div><div class="search-wrap"><div class="search-box"><input class="search-input" id="expenseSearch" type="search" placeholder="Posten, Firma oder Buchung suchen" value="${esc(expenseSearchText)}" oninput="updateExpenseSearch(this.value)"></div><div class="filters"><select id="filterCategory" onchange="updateExpenseFilter()"><option value="">Alle Posten</option>${data.categories.map(c=>`<option value="${c.id}" ${expenseCategoryFilter===c.id?'selected':''}>${esc(c.name)}</option>`).join('')}</select><select id="filterStatus" onchange="updateExpenseFilter()"><option value="all">Alle Status</option><option value="paid" ${expenseStatusFilter==='paid'?'selected':''}>Bezahlt</option><option value="partial" ${expenseStatusFilter==='partial'?'selected':''}>Teilweise bezahlt</option><option value="open" ${expenseStatusFilter==='open'?'selected':''}>Offen</option><option value="unassigned" ${expenseStatusFilter==='unassigned'?'selected':''}>Quelle noch offen</option></select><input id="filterFrom" type="date" value="${expenseDateFrom}" onchange="updateExpenseFilter()"><input id="filterTo" type="date" value="${expenseDateTo}" onchange="updateExpenseFilter()"><select class="wide" id="filterSort" onchange="updateExpenseFilter()"><option value="date-desc">Neueste zuerst</option><option value="date-asc" ${expenseSort==='date-asc'?'selected':''}>Älteste zuerst</option><option value="amount-desc" ${expenseSort==='amount-desc'?'selected':''}>Höchster Betrag zuerst</option><option value="amount-asc" ${expenseSort==='amount-asc'?'selected':''}>Niedrigster Betrag zuerst</option><option value="title" ${expenseSort==='title'?'selected':''}>Alphabetisch</option></select></div></div><div class="actions"><button onclick="openExpense()">Buchung hinzufügen</button><button class="secondary" onclick="clearExpenseFilters()">Filter löschen</button></div><div id="expenseResults"></div>`;renderExpenseResults()}
+function filteredExpenses(){const q=normalizeSearch(expenseSearchText);let rows=[...data.expenses].filter(x=>{const c=data.categories.find(v=>v.id===x.categoryId);const ps=paymentStatus(x);const search=[c?.name,x.title,x.company,x.note,ps.label,x.amount,x.isAdditional?"zusätzlicher nachtrag nicht eingeplant":"im planbudget enthalten"].map(normalizeSearch).join(" ");return(!q||search.includes(q))&&(!expenseCategoryFilter||x.categoryId===expenseCategoryFilter)&&(expenseStatusFilter==="all"||(expenseStatusFilter==="paid"&&paymentStatus(x).key==="paid")||(expenseStatusFilter==="partial"&&paymentStatus(x).key==="partial")||(expenseStatusFilter==="open"&&paymentStatus(x).key==="open")||(expenseStatusFilter==="unassigned"&&paymentStatus(x).key==="unassigned")||(expenseStatusFilter==="estimate"&&paymentStatus(x).key==="estimate"))&&(!expenseDateFrom||x.date>=expenseDateFrom)&&(!expenseDateTo||x.date<=expenseDateTo)});rows.sort((a,b)=>expenseSort==="date-asc"?a.date.localeCompare(b.date):expenseSort==="amount-desc"?Number(b.amount)-Number(a.amount):expenseSort==="amount-asc"?Number(a.amount)-Number(b.amount):expenseSort==="title"?a.title.localeCompare(b.title,"de"):b.date.localeCompare(a.date));return rows}
+function renderExpenses(){expenses.innerHTML=`<div class="section-title"><h2>Buchungen</h2>${helpButton("filters")}</div><div class="search-wrap"><div class="search-box"><input class="search-input" id="expenseSearch" type="search" placeholder="Posten, Firma oder Buchung suchen" value="${esc(expenseSearchText)}" oninput="updateExpenseSearch(this.value)"></div><div class="filters"><select id="filterCategory" onchange="updateExpenseFilter()"><option value="">Alle Posten</option>${data.categories.map(c=>`<option value="${c.id}" ${expenseCategoryFilter===c.id?'selected':''}>${esc(c.name)}</option>`).join('')}</select><select id="filterStatus" onchange="updateExpenseFilter()"><option value="all">Alle Status</option><option value="estimate" ${expenseStatusFilter==="estimate"?"selected":""}>Nur Angebot</option><option value="paid" ${expenseStatusFilter==='paid'?'selected':''}>Bezahlt</option><option value="partial" ${expenseStatusFilter==='partial'?'selected':''}>Teilweise bezahlt</option><option value="open" ${expenseStatusFilter==='open'?'selected':''}>Offen</option><option value="unassigned" ${expenseStatusFilter==='unassigned'?'selected':''}>Quelle noch offen</option></select><input id="filterFrom" type="date" value="${expenseDateFrom}" onchange="updateExpenseFilter()"><input id="filterTo" type="date" value="${expenseDateTo}" onchange="updateExpenseFilter()"><select class="wide" id="filterSort" onchange="updateExpenseFilter()"><option value="date-desc">Neueste zuerst</option><option value="date-asc" ${expenseSort==='date-asc'?'selected':''}>Älteste zuerst</option><option value="amount-desc" ${expenseSort==='amount-desc'?'selected':''}>Höchster Betrag zuerst</option><option value="amount-asc" ${expenseSort==='amount-asc'?'selected':''}>Niedrigster Betrag zuerst</option><option value="title" ${expenseSort==='title'?'selected':''}>Alphabetisch</option></select></div></div><div class="actions"><button onclick="openExpense()">Buchung hinzufügen</button><button class="secondary" onclick="clearExpenseFilters()">Filter löschen</button></div><div id="expenseResults"></div>`;renderExpenseResults()}
 function renderExpenseResults(){
   const t=document.getElementById("expenseResults");if(!t)return;
   const m=filteredExpenses(),sum=m.reduce((s,x)=>s+Number(x.amount),0),open=m.reduce((s,x)=>s+openAmount(x),0);
-  t.innerHTML=`<div class="category-summary"><div><strong>${m.length} Buchung${m.length===1?"":"en"}</strong><div class="muted">Offen ${euro(open)}</div></div><strong>${euro(sum)}</strong></div>
+  t.innerHTML=`<div class="category-summary"><div><strong>${m.length} Buchung${m.length===1?"":"en"}</strong><div class="muted">Rechnungen offen: ${euro(open)}</div></div><strong>${euro(sum)}</strong></div>
   <div class="card">${m.length?m.map(x=>{const ps=paymentStatus(x);return `<div class="row" onclick="openExpense('${x.id}')"><div class="grow"><strong>${esc(x.title)}</strong>
     <div class="muted">${esc(data.categories.find(c=>c.id===x.categoryId)?.name||"Unbekannt")} · ${new Date(x.date+"T12:00:00").toLocaleDateString("de-DE")}</div>
     ${x.company?`<div class="muted">${esc(x.company)}</div>`:""}
@@ -655,7 +716,7 @@ function renderExpenseResults(){
     ${Number(x.amount)<0?`<span class="pill" style="background:#ecfdf5;color:#166534;margin-left:5px">Gutschrift</span>`:""}
     ${x.isAdditional&&Number(x.amount)>=0?`<span class="pill" style="background:#fff3cd;color:#8a5a00;margin-left:5px">Zusätzlicher Nachtrag</span>`:""}
     ${(Number(x.equityPaid)||0)>0||(Number(x.loanPaid)||0)>0?`<div class="muted" style="margin-top:5px">EK ${euro(x.equityPaid)} · Darlehen ${euro(x.loanPaid)}</div>`:""}
-    </div><div class="amount">${euro(x.amount)}</div></div>`}).join(""):`<div class="empty">Keine passenden Buchungen gefunden.</div>`}</div>`;
+    </div><div class="amount">${euro(cents(x.amount)===0&&estimateCents(x)>0?estimateCents(x)/100:x.amount)}</div></div>`}).join(""):`<div class="empty">Keine passenden Buchungen gefunden.</div>`}</div>`;
 }
 
 const DOC_DB="hausbudget_documents_v1", DOC_STORE="documents";
@@ -773,51 +834,122 @@ function renderDocumentList(){
     </div>`;
   }).join(""):`<div class="empty">Keine passenden Dokumente vorhanden.</div>`;
 }
-async function uploadDocumentToDropbox(){
+
+// A file is stored once in Dropbox; the booking only holds the existing association.
+const HB_DOC_TYPES=["Angebote","Rechnungen"];
+const hbArg=v=>esc(JSON.stringify(String(v??"")));
+const expenseDocuments=id=>(data.documents||[]).filter(d=>d.expenseId===id);
+function renderExpenseDocs(id){
+  const root=document.getElementById("hbExpenseDocs");
+  if(!root)return;
+  root.dataset.expenseId=id;
+  root.innerHTML=HB_DOC_TYPES.map((kind,i)=>{
+    const files=expenseDocuments(id).filter(d=>d.category===kind);
+    const candidates=(data.documents||[]).filter(d=>!d.expenseId&&d.category===kind)
+      .sort((a,b)=>String(b.createdAt||"").localeCompare(String(a.createdAt||"")));
+    const label=kind==="Angebote"?"Angebot":"Rechnung";
+    return `<div class="hb-doc-slot"><strong>${kind}</strong>
+      ${files.length?files.map(d=>`<div class="hb-doc-list">
+        <button type="button" class="secondary" onclick="openDropboxDocument(${hbArg(d.id)})">${esc(d.name)} öffnen</button>
+        <button type="button" class="secondary" onclick="unlinkExpenseDoc(${hbArg(id)},${hbArg(d.id)})">Verknüpfung lösen</button>
+      </div>`).join(""):`<div class="muted">Noch kein Beleg verknüpft</div>`}
+      ${candidates.length?`<label for="hbDocPick${i}">Aus der Dokumentenablage auswählen</label><select id="hbDocPick${i}">
+        <option value="">Bitte auswählen</option>${candidates.map(d=>`<option value="${esc(d.id)}">${esc(d.name)}${d.postId?` · ${esc(documentPostName(d.postId))}`:""}</option>`).join("")}
+      </select>
+      <div class="actions"><button type="button" class="secondary" onclick="linkExpenseDoc(${hbArg(id)},${i})">Verknüpfen</button></div>`:""}
+      ${dbTokens()?`<label for="hbDocFile${i}">${label} als PDF oder Foto auswählen</label>
+      <input id="hbDocFile${i}" type="file" accept=".pdf,image/*">
+      <div class="actions"><button type="button" onclick="addExpenseDoc(${hbArg(id)},${i},this)">${label} hochladen</button></div>
+      <div class="muted" id="hbDocFeedback${i}" aria-live="polite"></div>`:`<p class="muted">Für neue Dateien Dropbox unter „Projekt“ verbinden.</p>`}
+    </div>`;
+  }).join("");
+}
+function refreshExpenseDocs(id){
+  if(document.getElementById("hbExpenseDocs")?.dataset.expenseId===id)renderExpenseDocs(id);
+}
+function linkExpenseDoc(expenseId,i){
+  const id=document.getElementById("hbDocPick"+i)?.value;
+  const x=data.expenses.find(x=>x.id===expenseId);
+  const doc=data.documents.find(d=>d.id===id&&!d.expenseId&&d.category===HB_DOC_TYPES[i]);
+  if(!x||!doc)return alert("Bitte eine verfügbare Datei auswählen.");
+  doc.expenseId=x.id;
+  doc.postId=x.categoryId;
+  persist();
+  refreshExpenseDocs(x.id);
+}
+function unlinkExpenseDoc(id,docId){
+  const doc=expenseDocuments(id).find(d=>d.id===docId);
+  if(!doc)return;
+  doc.expenseId="";
+  persist();
+  refreshExpenseDocs(id);
+}
+async function addExpenseDoc(expenseId,i,button){
+  const x=data.expenses.find(x=>x.id===expenseId);
+  const file=document.getElementById("hbDocFile"+i)?.files?.[0];
+  const feedback=document.getElementById("hbDocFeedback"+i);
+  if(!x||!HB_DOC_TYPES[i])return;
+  if(!file){feedback.textContent="Bitte zuerst eine Datei auswählen.";return;}
+  if(button.disabled)return;
+  button.disabled=true;
+  feedback.textContent="Datei wird hochgeladen …";
+  try{
+    await storeDropboxDocument(file,HB_DOC_TYPES[i],x.categoryId,expenseId);
+    refreshExpenseDocs(expenseId);
+  }catch(error){
+    feedback.textContent="Datei konnte nicht gespeichert werden: "+error.message;
+  }finally{button.disabled=false;}
+}
+async function storeDropboxDocument(file,category,postId,expenseId){
+  if(!dbTokens())throw Error("Dropbox ist nicht verbunden.");
+  if(file.size>50*1024*1024)throw Error("Dateien dürfen höchstens 50 MB groß sein.");
+  const id=crypto.randomUUID();
+  const path=`/Dokumente/${safeDropboxName(category)}/${id}_${safeDropboxName(file.name)}`;
+  const token=await dbToken();
+  const response=await fetch("https://content.dropboxapi.com/2/files/upload",{
+    method:"POST",
+    headers:{
+      Authorization:`Bearer ${token}`,
+      "Content-Type":"application/octet-stream",
+      "Dropbox-API-Arg":JSON.stringify({path,mode:{".tag":"add"},autorename:false,mute:true})
+        .replace(/[\u007f-\uffff]/g,c=>"\\u"+c.charCodeAt(0).toString(16).padStart(4,"0"))
+    },
+    body:file
+  });
+  const result=await response.json().catch(()=>({}));
+  if(!response.ok)throw Error(result.error_summary||"Dropbox-Upload fehlgeschlagen.");
+  const x=data.expenses.find(x=>x.id===expenseId);
   ensureDataShape();
-  if(!dbTokens())return alert("Bitte zuerst Dropbox unter „Projekt“ verbinden.");
+  data.documents.push({
+    id,name:file.name,type:file.type||"application/octet-stream",size:file.size,
+    category,postId:x?.categoryId||(data.categories.some(c=>c.id===postId)?postId:""),
+    expenseId:x?.id||"",path:result.path_lower||path,rev:result.rev||"",
+    createdAt:new Date().toISOString()
+  });
+  persist();
+}
+async function uploadDocumentToDropbox(){
   const file=document.getElementById("docFile")?.files?.[0];
   if(!file)return alert("Bitte zuerst eine Datei auswählen.");
-  if(file.size>50*1024*1024)return alert("In dieser Version sind Dateien bis 50 MB möglich.");
   const category=document.getElementById("docCategory").value;
   const postId=document.getElementById("docPost").value;
   const expenseId=document.getElementById("docExpense").value;
-  const id=crypto.randomUUID();
-  const safeName=safeDropboxName(file.name);
-  const path=`/Dokumente/${safeDropboxName(category)}/${id}_${safeName}`;
   const progress=document.getElementById("docUploadProgress");
-  const bar=progress?.querySelector("div"),text=document.getElementById("docUploadText");
-  if(progress)progress.classList.remove("hidden");if(bar)bar.style.width="20%";if(text)text.textContent="Datei wird zu Dropbox übertragen …";
+  const bar=progress?.querySelector("div"),status=document.getElementById("docUploadText");
+  const button=document.querySelector('[onclick="uploadDocumentToDropbox()"]');
+  if(button?.disabled)return;
+  if(button)button.disabled=true;
+  progress?.classList.remove("hidden");
+  if(bar)bar.style.width="35%";
+  if(status)status.textContent="Datei wird zu Dropbox übertragen …";
   try{
-    const token=await dbToken();
-    if(bar)bar.style.width="45%";
-    const response=await fetch("https://content.dropboxapi.com/2/files/upload",{
-      method:"POST",
-      headers:{
-        Authorization:`Bearer ${token}`,
-        "Content-Type":"application/octet-stream",
-        "Dropbox-API-Arg":JSON.stringify({path,mode:{".tag":"add"},autorename:false,mute:true})
-      },
-      body:file
-    });
-    const result=await response.json().catch(()=>({}));
-    if(!response.ok)throw Error(result.error_summary||"Upload fehlgeschlagen");
-    if(bar)bar.style.width="80%";
-    ensureDataShape();
-    data.documents.push({
-      id,name:file.name,type:file.type||"application/octet-stream",size:file.size,
-      category,postId,expenseId,path:result.path_lower||path,rev:result.rev||"",
-      createdAt:new Date().toISOString()
-    });
-    persist();
-    if(bar)bar.style.width="100%";if(text)text.textContent="Dokument gespeichert und Metadaten synchronisiert.";
-    setTimeout(()=>renderDocuments(),500);
+    await storeDropboxDocument(file,category,postId,expenseId);
+    const newStatus=document.getElementById("docUploadText");
+    if(newStatus)newStatus.textContent="Datei gespeichert.";
   }catch(error){
-    console.error(error);
-    if(text)text.textContent="";
-    if(progress)progress.classList.add("hidden");
-    alert("Dokument konnte nicht gespeichert werden: "+error.message);
-  }
+    if(status)status.textContent="Datei konnte nicht gespeichert werden: "+error.message;
+    progress?.classList.add("hidden");
+  }finally{if(button)button.disabled=false;}
 }
 async function openDropboxDocument(id){
   const doc=(data.documents||[]).find(d=>d.id===id);
@@ -1119,7 +1251,10 @@ function openCategory(id){
   const c=data.categories.find(x=>x.id===id)||{id:"",name:"",planned:0,discount:0,discountLabel:"",status:"Nicht begonnen",note:""};
   modal(`<h2>${id?"Posten bearbeiten":"Neuer Posten"}</h2>
     <label>Bezeichnung</label><input id="cName" value="${esc(c.name)}">
-    <div class="label-with-help"><label>Planpreis / ursprüngliches Budget</label>${helpButton("plannedAmount")}</div>
+    <label for="cOriginal">Ursprüngliches Budget (optional)</label>
+    <input id="cOriginal" type="number" min="0" step="0.01" inputmode="decimal" value="${c.originalBudget==null?"":esc(c.originalBudget)}" placeholder="Leer lassen, wenn nicht bekannt">
+    <div class="validation-note">Der Vergleichswert bleibt erhalten, wenn ihr den aktuellen Planpreis später ändert.</div>
+    <div class="label-with-help"><label>Aktueller Planpreis</label>${helpButton("plannedAmount")}</div>
     <input id="cPlanned" type="number" inputmode="decimal" value="${c.planned}" oninput="updateCategoryPreview()">
     <div class="label-with-help"><label>Nachlass oder Gutschrift</label>${helpButton("discounts")}</div>
     <input id="cDiscount" type="number" inputmode="decimal" min="0" value="${Number(c.discount)||0}" oninput="updateCategoryPreview()">
@@ -1144,7 +1279,12 @@ function saveCategory(id){
   const planned=Math.max(0,Number(cPlanned.value)||0);
   const discount=Math.max(0,Number(cDiscount.value)||0);
   if(discount>planned)return alert("Der Nachlass darf nicht höher als der Planpreis sein.");
+  const baselineInput=document.getElementById("cOriginal");
+  const baseline=baselineInput.value===""?null:baselineInput.valueAsNumber;
+  if(baseline!==null&&(!Number.isFinite(baseline)||baseline<0))return alert("Bitte ein gültiges Ursprungsbudget eingeben oder das Feld leer lassen.");
   const obj={
+    ...data.categories.find(x=>x.id===id),
+    originalBudget:baseline===null?null:cents(baseline)/100,
     id:id||crypto.randomUUID(),
     name:cName.value.trim(),
     planned,
@@ -1161,6 +1301,8 @@ function saveCategory(id){
 function deleteCategory(id){
   if(confirm("Posten und zugehörige Ausgaben löschen?")){
     data.categories=data.categories.filter(x=>x.id!==id);
+    const removed=new Set(data.expenses.filter(x=>x.categoryId===id).map(x=>x.id));
+    for(const d of data.documents){if(removed.has(d.expenseId))d.expenseId="";if(d.postId===id)d.postId="";}
     data.expenses=data.expenses.filter(x=>x.categoryId!==id);
     closeModal();persist();
   }
@@ -1175,8 +1317,15 @@ function openExpense(id,presetCategoryId){
     <label>Buchungsart</label><select id="eKind" onchange="updatePaymentPreview()"><option value="expense" ${Number(x.amount)>=0?"selected":""}>Ausgabe / Nachtrag</option><option value="credit" ${Number(x.amount)<0?"selected":""}>Gutschrift / Minderkosten</option></select>
     <label>Posten</label><select id="eCat">${data.categories.map(c=>`<option value="${c.id}" ${c.id===x.categoryId?"selected":""}>${esc(c.name)}</option>`).join("")}</select>
     <label>Bezeichnung</label><input id="eTitle" value="${esc(x.title)}">
-    <div class="label-with-help"><label>Rechnungsbetrag</label>${helpButton("invoiceAmount")}</div><input id="eAmount" type="number" inputmode="decimal" value="${Math.abs(Number(x.amount)||0)}" oninput="updatePaymentPreview()">
-    <label>Datum</label><input id="eDate" type="date" value="${x.date}">
+    <div class="label-with-help"><label for="eAmount">Bisher insgesamt berechnet</label>${helpButton("invoiceAmount")}</div><input id="eAmount" type="number" inputmode="decimal" value="${Math.abs(Number(x.amount)||0)}" oninput="updatePaymentPreview()">
+    <div id="hbOfferFields">
+      <label for="eOffer">Ausgewähltes Angebot (€)</label>
+      <input id="eOffer" type="number" min="0" step="0.01" inputmode="decimal" value="${estimateCents(x)?estimateCents(x)/100:""}" placeholder="Optional" oninput="updatePaymentPreview()">
+      <div class="validation-note">Nur das Angebot eintragen, mit dem ihr kalkuliert. Alternativen könnt ihr unten als PDF ablegen. Bei Abschlägen oben die Summe der bisher berechneten Beträge eintragen.</div>
+      <label class="hb-check"><input id="eFinal" type="checkbox" ${x.finalInvoice===true?"checked":""} onchange="updatePaymentPreview()"> Schlussbetrag steht fest</label>
+      <div class="muted">Dann zählt nur der endgültige Gesamtbetrag, einschließlich bereits berechneter Abschläge.</div>
+    </div>
+    <label>Datum</label><input id="eDate" type="date" value="${esc(x.date)}">
     <label>Firma</label><input id="eCompany" value="${esc(x.company)}">
     <div class="label-with-help"><label>Budgetbehandlung</label>${helpButton("budgetTreatment")}</div>
     <select id="eBudgetTreatment" onchange="updatePaymentPreview()">
@@ -1191,8 +1340,12 @@ function openExpense(id,presetCategoryId){
     ${existing&&legacyUnassignedPaid(existing)>0?`<div class="validation-note">Diese ältere Buchung war bereits als bezahlt markiert. Ordne den Betrag jetzt Eigenkapital und/oder Darlehen zu. Bis dahin bleibt sie als „Bezahlt · Quelle offen“ erhalten.</div>`:""}
     <div class="label-with-help"><label>Zahlungsstatus</label>${helpButton("paymentStatus")}</div><div id="paymentPreview" class="validation-note"></div>
     <label>Notiz</label><textarea id="eNote">${esc(x.note)}</textarea>
-    <div class="actions"><button class="secondary" onclick="closeModal()">Abbrechen</button><button onclick="saveExpense('${id||""}')">Speichern</button></div>
-    ${id?`<div class="actions"><button class="danger" onclick="deleteExpense('${id}')">Ausgabe löschen</button></div>`:""}`);
+    <div class="actions"><button class="secondary" onclick="closeModal()">Abbrechen</button><button onclick="saveExpense(${hbArg(id)})">Speichern</button></div>
+    <section aria-label="Angebote und Rechnungen"><h3>Angebote und Rechnungen</h3>
+      ${id?`<div id="hbExpenseDocs"></div>`:`<p class="muted">Speichere die Ausgabe zuerst. Danach kannst du hier Angebot und Rechnungen anhängen.</p>`}
+    </section>
+    ${id?`<div class="actions"><button class="danger" onclick="deleteExpense(${hbArg(id)})">Ausgabe löschen</button></div>`:""}`);
+  if(id)renderExpenseDocs(id);
   updatePaymentPreview();
 }
 
@@ -1200,6 +1353,7 @@ function updatePaymentPreview(){
   if(!document.getElementById("paymentPreview"))return;
   const credit=eKind.value==="credit";
   const amount=Math.max(0,Number(eAmount.value)||0);
+  document.getElementById("hbOfferFields").hidden=credit;
   eBudgetTreatment.value=credit?"additional":eBudgetTreatment.value;
   eBudgetTreatment.disabled=credit;
   eEquityPaid.disabled=credit;eLoanPaid.disabled=credit;
@@ -1211,32 +1365,40 @@ function updatePaymentPreview(){
   const treatment=document.getElementById("eBudgetTreatment")?.value==="additional"
     ?"Zusätzlicher Nachtrag: wird vollständig zur Prognose addiert"
     :"Im Planbudget enthalten";
-  paymentPreview.innerHTML=`<strong>${key}</strong><br>Bezahlt ${euro(paid)} · Rest ${euro(open)}<br>${treatment}`;
+  const offer=nonnegativeCents(document.getElementById("eOffer").value)/100;
+  const planned=document.getElementById("eFinal").checked?amount:Math.max(offer,amount);
+  paymentPreview.innerHTML=`<strong>${amount===0&&offer>0?"Angebot · noch nicht berechnet":key}</strong><br>Bezahlt ${euro(paid)} · Rechnungen offen ${euro(open)}<br>Für diesen Vorgang verplant ${euro(planned)} · ${treatment}`;
 }
 
 function saveExpense(id){
   const credit=document.getElementById("eKind")?.value==="credit";
   const amount=(credit?-1:1)*Math.abs(Number(eAmount.value)), equityPaid=credit?0:Math.max(0,Number(eEquityPaid.value)||0), loanPaid=credit?0:Math.max(0,Number(eLoanPaid.value)||0), isAdditional=credit||eBudgetTreatment.value==="additional";
   const existing=data.expenses.find(x=>x.id===id);
-  if(!eTitle.value.trim()||!Number.isFinite(amount)||amount===0)return alert("Bitte Bezeichnung und gültigen Betrag eingeben.");
-  if(amount>0 && equityPaid+loanPaid>amount+0.005)return alert("Eigenkapital und Darlehen dürfen zusammen nicht höher als der Rechnungsbetrag sein.");
+  const selectedOfferAmount=credit?0:nonnegativeCents(document.getElementById("eOffer").value)/100;
+  const finalInvoice=!credit&&document.getElementById("eFinal").checked;
+  if(!eTitle.value.trim()||!eDate.value||!Number.isFinite(amount)||(!amount&&(!selectedOfferAmount||finalInvoice||credit)))return alert("Bitte Bezeichnung, Datum und einen gültigen Angebots- oder Rechnungsbetrag eingeben.");
+  if(!credit&&Number(document.getElementById("eOffer").value)<0)return alert("Der Angebotsbetrag darf nicht negativ sein.");
+  if(!credit && equityPaid+loanPaid>amount+0.005)return alert("Eigenkapital und Darlehen dürfen zusammen nicht höher als der Rechnungsbetrag sein.");
 
   const otherEquity=totalEquityUsed()-(existing?Number(existing.equityPaid)||0:0);
   const otherLoan=totalLoanUsed()-(existing?Number(existing.loanPaid)||0:0);
   if(otherEquity+equityPaid>Number(data.equityTotal)+0.005)return alert(`Das verfügbare Eigenkapital wird überschritten. Noch zuordenbar: ${euro(Math.max(0,data.equityTotal-otherEquity))}.`);
   if(otherLoan+loanPaid>Number(data.loanTotal)+0.005)return alert(`Das verfügbare Darlehen wird überschritten. Noch zuordenbar: ${euro(Math.max(0,data.loanTotal-otherLoan))}.`);
 
-  const fullyAllocated=credit||equityPaid+loanPaid>=amount-0.005;
+  const fullyAllocated=credit||(amount>0&&(equityPaid+loanPaid>=amount-0.005||(equityPaid+loanPaid===0&&existing&&legacyUnassignedPaid(existing)>0&&amount===Number(existing.amount))));
   const obj={
-    id:id||crypto.randomUUID(),categoryId:eCat.value,title:eTitle.value.trim(),amount,date:eDate.value,company:eCompany.value,
-    equityPaid,loanPaid,isAdditional,paid:fullyAllocated,note:eNote.value
+    ...existing,id:id||crypto.randomUUID(),categoryId:eCat.value,title:eTitle.value.trim(),amount,date:eDate.value,company:eCompany.value,
+    equityPaid,loanPaid,isAdditional,paid:fullyAllocated,selectedOfferAmount,finalInvoice,note:eNote.value
   };
   const i=data.expenses.findIndex(x=>x.id===id);
   if(i>=0)data.expenses[i]=obj;else data.expenses.push(obj);
+  for(const d of expenseDocuments(obj.id))d.postId=obj.categoryId;
   closeModal();persist();
+  if(!id)openExpense(obj.id);
 }
 function deleteExpense(id){
   if(confirm("Ausgabe löschen?")){
+    for(const d of expenseDocuments(id))d.expenseId="";
     data.expenses=data.expenses.filter(x=>x.id!==id);
     closeModal();persist();
   }
@@ -1282,6 +1444,9 @@ function markDropboxClean(meta,payload){
   localStorage.setItem(STORAGE_KEY,JSON.stringify(data));
 }
 async function connectDropbox(){
+  if(location.origin!==new URL(DROPBOX_REDIRECT_URI).origin||location.pathname!==new URL(DROPBOX_REDIRECT_URI).pathname){
+    return alert("Dropbox ist nur unter der bestehenden HausBudget-Adresse verfügbar. Diese Vorschau nutzt eine getrennte lokale Speicherung.");
+  }
   const v=verifier(),c=b64u(await sha(v)),s=verifier().slice(0,32);
   sessionStorage.setItem("db_v",v);sessionStorage.setItem("db_s",s);
   const q=new URLSearchParams({client_id:DROPBOX_APP_KEY,response_type:"code",redirect_uri:DROPBOX_REDIRECT_URI,code_challenge:c,code_challenge_method:"S256",token_access_type:"offline",state:s});
@@ -1763,14 +1928,14 @@ async function importFullBackup(file){
 }
 
 function exportCSV(){
-  let rows=[["Datum","Kategorie","Bezeichnung","Firma","Betrag","Bezahlt","Notiz"]];
-  data.expenses.forEach(x=>rows.push([x.date,data.categories.find(c=>c.id===x.categoryId)?.name||"",x.title,x.company,x.amount,x.paid?"Ja":"Nein",x.note]));
+  let rows=[["Datum","Kategorie","Bezeichnung","Firma","Betrag","Bezahlt","Notiz","Ausgewähltes Angebot","Schlussbetrag bestätigt"]];
+  data.expenses.forEach(x=>rows.push([x.date,data.categories.find(c=>c.id===x.categoryId)?.name||"",x.title,x.company,x.amount,x.paid?"Ja":"Nein",x.note,estimateCents(x)?estimateCents(x)/100:"",x.finalInvoice===true?"Ja":""]));
   const csv=rows.map(r=>r.map(v=>`"${String(v).replaceAll('"','""')}"`).join(";")).join("\n");
   const blob=new Blob(["\ufeff"+csv],{type:"text/csv;charset=utf-8"});
   const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="HausBudget.csv";a.click();
 }
 initializeApp();
 </script>
-<!-- HausBudget Version 0.9 mit Dropbox-Synchronisierung -->
+<!-- HausBudget 1.9.0: Posten und Belege -->
 </body>
 </html>
