@@ -6,7 +6,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="theme-color" content="#f3f4f6">
-  <title>HausBudget 1.9.0</title>
+  <title>HausBudget 1.9.1</title>
   <style>
     :root{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","Segoe UI",sans-serif;color:#0f172a;background:#eef2f7;--primary:#2563eb;--muted:#64748b;--border:#dbe3ee}
     *{box-sizing:border-box}
@@ -76,7 +76,12 @@
     .hb-basis{text-align:right;font-size:13px;font-weight:650}
     .hb-track{margin:13px 0 11px;height:13px;position:relative;background:#e2e8f0;border-radius:20px;display:flex}
     .hb-segment:first-child{border-radius:20px 0 0 20px}
-    .hb-segment.paid{background:#087e68}.hb-segment.open{background:#397be3}
+    .hb-segment.expected{background:#397be3}
+    .hb-budget-note{margin-top:7px;line-height:1.45}
+    .hb-pay-heading{margin-top:13px;font-size:12px;font-weight:700;color:#41526a}
+    .hb-post-figures.hb-pay-figures{grid-template-columns:repeat(2,minmax(0,1fr));margin-top:5px}
+    .hb-post-figures .forecast strong{color:#1e54b3}
+    .hb-order-status{font-size:12px;line-height:1.45;margin-top:5px}
     .hb-segment.overrun{background:repeating-linear-gradient(135deg,#dc2626 0 6px,#fb7185 6px 12px)}
     .hb-segment:last-of-type{border-radius:0 20px 20px 0}
     .hb-marker{position:absolute;height:19px;width:2px;background:#1e293b;top:-3px;transform:translateX(-1px)}
@@ -98,7 +103,7 @@
   </style>
 </head>
 <body>
-<header><div class="header-row"><div class="brand"><div class="brand-icon">⌂</div><div><h1>HausBudget</h1><div class="subtitle" id="projectTitle"></div></div></div><div><div class="version-chip">v1.9.0</div><div class="subtitle" id="lastSavedText" style="text-align:right;margin-top:4px"></div></div></div></header>
+<header><div class="header-row"><div class="brand"><div class="brand-icon">⌂</div><div><h1>HausBudget</h1><div class="subtitle" id="projectTitle"></div></div></div><div><div class="version-chip">v1.9.1</div><div class="subtitle" id="lastSavedText" style="text-align:right;margin-top:4px"></div></div></div></header>
 
 <main>
   <section id="dashboard"></section>
@@ -115,7 +120,7 @@
 
 <script>
 const STORAGE_KEY="hausbudget_demo_v1";
-const APP_VERSION="1.9.0";
+const APP_VERSION="1.9.1";
 const VERSION_KEY="hausbudget_app_version";
 const BACKUP_REMINDER_DAYS=14;
 const BACKUP_STORE="backups";
@@ -375,7 +380,7 @@ const paymentStatus=x=>{
   if(amount===0&&estimateCents(x)>0)return {key:"estimate",label:"Angebot · noch nicht berechnet"};
   if(allocated<=0)return {key:"open",label:"Offen"};
   if(allocated<amount)return {key:"partial",label:"Teilweise bezahlt"};
-  return commitmentCents(x)>cents(amount)?{key:"partial",label:"Rechnungen bezahlt · Rest verplant"}:{key:"paid",label:"Bezahlt"};
+  return commitmentCents(x)>cents(amount)?{key:"partial",label:"Bisherige Rechnungen bezahlt"}:{key:"paid",label:"Bezahlt"};
 };
 const totalEquityUsed=()=>data.expenses.reduce((s,x)=>s+(Number(x.equityPaid)||0),0);
 const totalLoanUsed=()=>data.expenses.reduce((s,x)=>s+(Number(x.loanPaid)||0),0);
@@ -395,17 +400,23 @@ function categoryForecast(c){
   const extra=rows.filter(x=>x.isAdditional).reduce((s,x)=>s+commitmentCents(x),0);
   return (Math.max(cents(effectivePlanned(c)),included)+extra)/100;
 }
+const isAmendment=x=>Boolean(x.isAdditional)&&cents(x.amount)>=0;
+const amendmentStatus=x=>["offered","ordered"].includes(x.amendmentStatus)?x.amendmentStatus:"";
+const amendmentLabels={offered:"Noch nicht beauftragt",ordered:"Beauftragt","":"Auftragsstatus nicht erfasst"};
 function postFigures(c){
   const rows=data.expenses.filter(x=>x.categoryId===c.id);
+  const amendments=rows.filter(isAmendment);
   const original=c.originalBudget==null?null:nonnegativeCents(c.originalBudget);
   const basis=original??nonnegativeCents(effectivePlanned(c));
+  const forecast=cents(categoryForecast(c));
   const paid=rows.reduce((s,x)=>s+nonnegativeCents(paidAmount(x)),0);
-  const gross=rows.reduce((s,x)=>s+Math.max(0,commitmentCents(x)),0);
+  const invoiceOpen=rows.reduce((s,x)=>s+nonnegativeCents(openAmount(x)),0);
   const credits=rows.reduce((s,x)=>s+Math.max(0,-commitmentCents(x)),0);
-  // A credit may reduce open costs, but does not reduce money already paid.
-  const exposure=Math.max(paid,gross-credits);
-  return {original,basis,paid,open:exposure-paid,free:Math.max(0,basis-exposure),
-    over:Math.max(0,exposure-basis),creditBalance:Math.max(0,paid-gross+credits),credits,exposure};
+  // Credits enter the forecast. They do not settle an invoice on their own.
+  return {original,basis,forecast,paid,invoiceOpen,credits,amendments,
+    amendmentSum:amendments.reduce((s,x)=>s+commitmentCents(x),0),
+    offeredSum:amendments.filter(x=>amendmentStatus(x)==="offered").reduce((s,x)=>s+commitmentCents(x),0),
+    over:Math.max(0,forecast-basis),under:Math.max(0,basis-forecast)};
 }
 const forecastTotal=()=>data.categories.reduce((sum,c)=>sum+categoryForecast(c),0);
 const freeCapital=()=>Number(data.totalBudget||0)-forecastTotal();
@@ -659,41 +670,47 @@ let expandedCategoryId="";
 function toggleCategoryBookings(id){expandedCategoryId=expandedCategoryId===id?"":id;renderCategories()}
 
 function postBar(f){
-  const scale=Math.max(1,f.basis,f.exposure)*(f.over>0?1.035:1);
-  const paid=Math.min(f.paid,f.basis), open=Math.min(f.open,Math.max(0,f.basis-paid));
+  const scale=Math.max(1,f.basis,f.forecast)*1.025;
+  const expected=Math.max(0,Math.min(f.basis,f.forecast));
   const part=(n,k)=>n?`<span class="hb-segment ${k}" style="width:${n/scale*100}%"></span>`:"";
-  return `<div class="hb-track" aria-hidden="true">${part(paid,"paid")}${part(open,"open")}${part(f.over,"overrun")}${f.basis>0?`<i class="hb-marker" style="left:${f.basis/scale*100}%"></i>`:""}</div>`;
+  return `<div class="hb-track" aria-hidden="true">${part(expected,"expected")}${part(f.over,"overrun")}${f.basis>0?`<i class="hb-marker" style="left:${f.basis/scale*100}%"></i>`:""}</div>`;
 }
 function renderCategories(){
   categories.innerHTML=`
     <div class="section-title"><h2>Budgetposten</h2></div>
     <div class="actions"><button onclick="openCategory()">Posten hinzufügen</button></div>
     ${data.categories.map(c=>{
-      const f=postFigures(c), effective=effectivePlanned(c), forecast=categoryForecast(c);
+      const f=postFigures(c), effective=effectivePlanned(c);
       const bookings=data.expenses.filter(x=>x.categoryId===c.id).sort((a,b)=>String(b.date||"").localeCompare(String(a.date||"")));
       const expanded=expandedCategoryId===c.id, id=hbArg(c.id);
       return `<article class="card category-card">
         <div class="hb-post-header">
           <div><strong>${esc(c.name)}</strong><div class="muted">${esc(c.status)}</div></div>
-          <div class="hb-basis">${f.original===null?`<span class="muted">Ursprungsbudget nicht erfasst</span><br>${euro(f.basis/100)} aktuelles Planbudget`:`${euro(f.original/100)}<br><span class="muted">ursprünglich geplant</span>`}</div>
         </div>
+        <div class="hb-post-figures hb-cost-figures">
+          <div><strong>${euro(f.basis/100)}</strong>${f.original===null?"Aktuelles Planbudget":"Ursprünglich geplant"}</div>
+          <div><strong>${euro(f.amendmentSum/100)}</strong>Summe Nachträge</div>
+          <div class="forecast"><strong>${euro(f.forecast/100)}</strong>Voraussichtliche Kosten</div>
+        </div>
+        ${f.amendments.length?`<div class="muted hb-order-status">${f.amendments.length} ${f.amendments.length===1?"Nachtrag":"Nachträge"} erfasst${f.offeredSum?` · Davon noch nicht beauftragt: ${euro(f.offeredSum/100)}`:""}</div>`:""}
         ${postBar(f)}
-        <div class="hb-post-figures">
-          <div class="paid"><strong>${euro(f.paid/100)}</strong>Bezahlt</div>
-          <div class="open"><strong>${euro(f.open/100)}</strong>Verplant, noch offen</div>
-          <div><strong>${euro(f.free/100)}</strong>Noch nicht verplant</div>
+        <div class="muted hb-budget-note">Markierung: ${f.original===null?"aktuelles Planbudget (Ursprungsbudget nicht erfasst)":"ursprüngliches Budget"}</div>
+        ${f.over?`<div class="over hb-budget-note"><strong>${euro(f.over/100)} über ${f.original===null?"aktuellem Planbudget":"ursprünglichem Budget"}</strong></div>`:f.under?`<div class="muted hb-budget-note">${euro(f.under/100)} unter ${f.original===null?"aktuellem Planbudget":"ursprünglichem Budget"}</div>`:""}
+        ${f.credits?`<div class="muted hb-budget-note">Gutschriften in der Prognose: ${euro(f.credits/100)}</div>`:""}
+        <div class="hb-pay-heading">Zahlungsstand</div>
+        <div class="hb-post-figures hb-pay-figures">
+          <div class="paid"><strong>${euro(f.paid/100)}</strong>Schon bezahlt</div>
+          <div class="open"><strong>${euro(f.invoiceOpen/100)}</strong>Rechnungen noch zu zahlen</div>
         </div>
-        ${f.over?`<div class="over" style="margin-top:8px"><strong>${euro(f.over/100)} über ${f.original===null?"aktuellem Planbudget":"ursprünglichem Budget"}</strong></div>`:""}
-        ${f.credits?`<div class="muted" style="margin-top:6px">Gutschriften: ${euro(f.credits/100)}${f.creditBalance?` · ${euro(f.creditBalance/100)} verbleiben als Verrechnung oder Erstattung; nicht als Zahlung abgezogen.`:""}</div>`:""}
         <button type="button" class="hb-expand" aria-expanded="${expanded}" onclick="toggleCategoryBookings(${id})">${expanded?"▴ Ausgaben und Belege schließen":"▾ Ausgaben und Belege anzeigen"} · ${bookings.length}</button>
         ${expanded?`<div class="booking-list">
-          <div class="muted">Aktuelles Planbudget ${euro(effective)} · Kostenprognose ${euro(forecast)}</div>
+          <div class="muted">Aktuelles Planbudget (ohne separat erfasste Nachträge): ${euro(effective)}</div>
           ${bookings.length?bookings.map(x=>{
             const docs=expenseDocuments(x.id), offers=docs.filter(d=>d.category==="Angebote").length, invoices=docs.filter(d=>d.category==="Rechnungen").length;
             const labels=[offers?`${offers} Angebot${offers===1?"":"e"}`:"",invoices?`${invoices} Rechnung${invoices===1?"":"en"}`:""].filter(Boolean);
-            return `<button type="button" class="booking-mini hb-booking" onclick="openExpense(${hbArg(x.id)})"><span><strong>${esc(x.title)}</strong><span class="muted" style="display:block">${esc(x.company?x.company+" · ":"")}${paymentStatus(x).label}${x.isAdditional&&cents(x.amount)>=0?" · Nachtrag":""}${labels.length?` · ${labels.join(" / ")}`:""}</span></span><strong>${euro(commitmentCents(x)/100)}</strong></button>`;
+            return `<button type="button" class="booking-mini hb-booking" onclick="openExpense(${hbArg(x.id)})"><span><strong>${esc(x.title)}</strong><span class="muted" style="display:block">${esc(x.company?x.company+" · ":"")}${paymentStatus(x).label}${isAmendment(x)?` · Nachtrag: ${amendmentLabels[amendmentStatus(x)]}`:""}${labels.length?` · ${labels.join(" / ")}`:""}</span></span><strong>${euro(commitmentCents(x)/100)}</strong></button>`;
           }).join(""):`<div class="empty">Noch keine Ausgaben erfasst.</div>`}
-          <div class="actions"><button class="secondary" onclick="openCategory(${id})">Posten bearbeiten</button><button onclick="openExpense('',${id})">Ausgabe hinzufügen</button></div>
+          <div class="actions"><button class="secondary" onclick="openCategory(${id})">Posten bearbeiten</button><button class="secondary" onclick="openExpense('',${id})">Ausgabe hinzufügen</button><button onclick="openExpense('',${id},true)">Nachtrag hinzufügen</button></div>
         </div>`:""}
       </article>`;
     }).join("")}`;
@@ -714,7 +731,7 @@ function renderExpenseResults(){
     ${x.company?`<div class="muted">${esc(x.company)}</div>`:""}
     <span class="pill status-${ps.key}">${ps.label}</span>
     ${Number(x.amount)<0?`<span class="pill" style="background:#ecfdf5;color:#166534;margin-left:5px">Gutschrift</span>`:""}
-    ${x.isAdditional&&Number(x.amount)>=0?`<span class="pill" style="background:#fff3cd;color:#8a5a00;margin-left:5px">Zusätzlicher Nachtrag</span>`:""}
+    ${x.isAdditional&&Number(x.amount)>=0?`<span class="pill" style="background:#fff3cd;color:#8a5a00;margin-left:5px">Nachtrag · ${amendmentLabels[amendmentStatus(x)]}</span>`:""}
     ${(Number(x.equityPaid)||0)>0||(Number(x.loanPaid)||0)>0?`<div class="muted" style="margin-top:5px">EK ${euro(x.equityPaid)} · Darlehen ${euro(x.loanPaid)}</div>`:""}
     </div><div class="amount">${euro(cents(x.amount)===0&&estimateCents(x)>0?estimateCents(x)/100:x.amount)}</div></div>`}).join(""):`<div class="empty">Keine passenden Buchungen gefunden.</div>`}</div>`;
 }
@@ -1256,6 +1273,7 @@ function openCategory(id){
     <div class="validation-note">Der Vergleichswert bleibt erhalten, wenn ihr den aktuellen Planpreis später ändert.</div>
     <div class="label-with-help"><label>Aktueller Planpreis</label>${helpButton("plannedAmount")}</div>
     <input id="cPlanned" type="number" inputmode="decimal" value="${c.planned}" oninput="updateCategoryPreview()">
+    <div class="muted">Ohne separat erfasste Nachträge, damit sie nur einmal zählen.</div>
     <div class="label-with-help"><label>Nachlass oder Gutschrift</label>${helpButton("discounts")}</div>
     <input id="cDiscount" type="number" inputmode="decimal" min="0" value="${Number(c.discount)||0}" oninput="updateCategoryPreview()">
     <label>Bezeichnung des Nachlasses</label>
@@ -1308,12 +1326,12 @@ function deleteCategory(id){
   }
 }
 
-function openExpense(id,presetCategoryId){
+function openExpense(id,presetCategoryId,asAmendment=false){
   if(!data.categories.length)return alert("Bitte zuerst einen Budgetposten anlegen.");
   const existing=data.expenses.find(v=>v.id===id);
-  const x=existing||{id:"",categoryId:presetCategoryId||data.categories[0].id,title:"",amount:0,date:new Date().toISOString().slice(0,10),company:"",paid:false,equityPaid:0,loanPaid:0,isAdditional:false,note:""};
-  const status=paymentStatus(x);
-  modal(`<h2>${id?"Buchung bearbeiten":"Neue Buchung"}</h2>
+  const x=existing||{id:"",categoryId:presetCategoryId||data.categories[0].id,title:"",amount:0,date:new Date().toISOString().slice(0,10),company:"",paid:false,equityPaid:0,loanPaid:0,isAdditional:asAmendment,amendmentStatus:asAmendment?"offered":"",note:""};
+  const amending=isAmendment(x);
+  modal(`<h2>${id?(amending?"Nachtrag bearbeiten":"Buchung bearbeiten"):(asAmendment?"Neuer Nachtrag":"Neue Buchung")}</h2>
     <label>Buchungsart</label><select id="eKind" onchange="updatePaymentPreview()"><option value="expense" ${Number(x.amount)>=0?"selected":""}>Ausgabe / Nachtrag</option><option value="credit" ${Number(x.amount)<0?"selected":""}>Gutschrift / Minderkosten</option></select>
     <label>Posten</label><select id="eCat">${data.categories.map(c=>`<option value="${c.id}" ${c.id===x.categoryId?"selected":""}>${esc(c.name)}</option>`).join("")}</select>
     <label>Bezeichnung</label><input id="eTitle" value="${esc(x.title)}">
@@ -1332,7 +1350,15 @@ function openExpense(id,presetCategoryId){
       <option value="planned" ${!x.isAdditional?"selected":""}>Im bestehenden Planbudget enthalten</option>
       <option value="additional" ${x.isAdditional?"selected":""}>Zusätzlicher Nachtrag / nicht eingeplant</option>
     </select>
-    <div class="validation-note">Zusätzliche Nachträge erhöhen die Kostenprognose sofort – auch wenn der zugeordnete Posten sein Planbudget noch nicht ausgeschöpft hat.</div>
+    <div id="hbAmendmentFields"${amending?"":" hidden"}>
+      <label for="eAmendmentStatus">Auftragsstatus des Nachtrags</label>
+      <select id="eAmendmentStatus">
+        <option value="" ${!amendmentStatus(x)?"selected":""}>Nicht erfasst</option>
+        <option value="offered" ${amendmentStatus(x)==="offered"?"selected":""}>Noch nicht beauftragt</option>
+        <option value="ordered" ${amendmentStatus(x)==="ordered"?"selected":""}>Beauftragt</option>
+      </select>
+      <div class="validation-note">Ein Nachtrag für jede zusätzliche Leistung. Auch noch nicht beauftragte Nachträge zählen zur Prognose, aber erst eine erfasste Rechnung erscheint im Zahlungsstand.</div>
+    </div>
     <div class="source-row">
       <div><div class="label-with-help"><label>Aus Eigenkapital bezahlt</label>${helpButton("equityPaid")}</div><input id="eEquityPaid" type="number" inputmode="decimal" min="0" value="${Number(x.equityPaid)||0}" oninput="updatePaymentPreview()"></div>
       <div><div class="label-with-help"><label>Aus Darlehen bezahlt</label>${helpButton("loanPaid")}</div><input id="eLoanPaid" type="number" inputmode="decimal" min="0" value="${Number(x.loanPaid)||0}" oninput="updatePaymentPreview()"></div>
@@ -1356,6 +1382,7 @@ function updatePaymentPreview(){
   document.getElementById("hbOfferFields").hidden=credit;
   eBudgetTreatment.value=credit?"additional":eBudgetTreatment.value;
   eBudgetTreatment.disabled=credit;
+  document.getElementById("hbAmendmentFields").hidden=credit||eBudgetTreatment.value!=="additional";
   eEquityPaid.disabled=credit;eLoanPaid.disabled=credit;
   const eq=Math.max(0,Number(eEquityPaid.value)||0);
   const loan=Math.max(0,Number(eLoanPaid.value)||0);
@@ -1367,7 +1394,7 @@ function updatePaymentPreview(){
     :"Im Planbudget enthalten";
   const offer=nonnegativeCents(document.getElementById("eOffer").value)/100;
   const planned=document.getElementById("eFinal").checked?amount:Math.max(offer,amount);
-  paymentPreview.innerHTML=`<strong>${amount===0&&offer>0?"Angebot · noch nicht berechnet":key}</strong><br>Bezahlt ${euro(paid)} · Rechnungen offen ${euro(open)}<br>Für diesen Vorgang verplant ${euro(planned)} · ${treatment}`;
+  paymentPreview.innerHTML=`<strong>${amount===0&&offer>0?"Angebot · noch nicht berechnet":key}</strong><br>Bezahlt ${euro(paid)} · Rechnungen offen ${euro(open)}<br>Voraussichtliche Kosten dieser Buchung: ${euro(planned)} · ${treatment}`;
 }
 
 function saveExpense(id){
@@ -1388,7 +1415,7 @@ function saveExpense(id){
   const fullyAllocated=credit||(amount>0&&(equityPaid+loanPaid>=amount-0.005||(equityPaid+loanPaid===0&&existing&&legacyUnassignedPaid(existing)>0&&amount===Number(existing.amount))));
   const obj={
     ...existing,id:id||crypto.randomUUID(),categoryId:eCat.value,title:eTitle.value.trim(),amount,date:eDate.value,company:eCompany.value,
-    equityPaid,loanPaid,isAdditional,paid:fullyAllocated,selectedOfferAmount,finalInvoice,note:eNote.value
+    equityPaid,loanPaid,isAdditional,amendmentStatus:!credit&&isAdditional?amendmentStatus({amendmentStatus:document.getElementById("eAmendmentStatus").value}):"",paid:fullyAllocated,selectedOfferAmount,finalInvoice,note:eNote.value
   };
   const i=data.expenses.findIndex(x=>x.id===id);
   if(i>=0)data.expenses[i]=obj;else data.expenses.push(obj);
@@ -1928,14 +1955,14 @@ async function importFullBackup(file){
 }
 
 function exportCSV(){
-  let rows=[["Datum","Kategorie","Bezeichnung","Firma","Betrag","Bezahlt","Notiz","Ausgewähltes Angebot","Schlussbetrag bestätigt"]];
-  data.expenses.forEach(x=>rows.push([x.date,data.categories.find(c=>c.id===x.categoryId)?.name||"",x.title,x.company,x.amount,x.paid?"Ja":"Nein",x.note,estimateCents(x)?estimateCents(x)/100:"",x.finalInvoice===true?"Ja":""]));
+  let rows=[["Datum","Kategorie","Bezeichnung","Firma","Betrag","Bezahlt","Notiz","Ausgewähltes Angebot","Schlussbetrag bestätigt","Nachtrag","Auftragsstatus Nachtrag"]];
+  data.expenses.forEach(x=>rows.push([x.date,data.categories.find(c=>c.id===x.categoryId)?.name||"",x.title,x.company,x.amount,x.paid?"Ja":"Nein",x.note,estimateCents(x)?estimateCents(x)/100:"",x.finalInvoice===true?"Ja":"",isAmendment(x)?"Ja":"",isAmendment(x)?amendmentLabels[amendmentStatus(x)]:""]));
   const csv=rows.map(r=>r.map(v=>`"${String(v).replaceAll('"','""')}"`).join(";")).join("\n");
   const blob=new Blob(["\ufeff"+csv],{type:"text/csv;charset=utf-8"});
   const a=document.createElement("a");a.href=URL.createObjectURL(blob);a.download="HausBudget.csv";a.click();
 }
 initializeApp();
 </script>
-<!-- HausBudget 1.9.0: Posten und Belege -->
+<!-- HausBudget 1.9.1: Posten und Belege -->
 </body>
 </html>
