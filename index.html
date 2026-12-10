@@ -6,7 +6,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <meta name="theme-color" content="#f3f4f6">
-  <title>HausBudget 1.9.1</title>
+  <title>HausBudget 1.9.2</title>
   <style>
     :root{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Display","Segoe UI",sans-serif;color:#0f172a;background:#eef2f7;--primary:#2563eb;--muted:#64748b;--border:#dbe3ee}
     *{box-sizing:border-box}
@@ -100,10 +100,15 @@
     .hb-field-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
     .hb-check{display:flex;align-items:center;gap:8px}
     .hb-check input{width:auto;margin:0}
+    .hb-post-filter{padding:10px 12px;margin:0 0 10px}
+    .hb-filter-toggle{margin:0;padding:4px 0;cursor:pointer;min-height:32px}
+    .hb-filter-toggle input{width:18px;height:18px;flex-shrink:0;accent-color:#2563eb}
+    .hb-filter-info{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:4px 12px;font-size:12px}
+    .hb-filter-total strong{font-variant-numeric:tabular-nums;color:#1e54b3;white-space:nowrap}
   </style>
 </head>
 <body>
-<header><div class="header-row"><div class="brand"><div class="brand-icon">⌂</div><div><h1>HausBudget</h1><div class="subtitle" id="projectTitle"></div></div></div><div><div class="version-chip">v1.9.1</div><div class="subtitle" id="lastSavedText" style="text-align:right;margin-top:4px"></div></div></div></header>
+<header><div class="header-row"><div class="brand"><div class="brand-icon">⌂</div><div><h1>HausBudget</h1><div class="subtitle" id="projectTitle"></div></div></div><div><div class="version-chip">v1.9.2</div><div class="subtitle" id="lastSavedText" style="text-align:right;margin-top:4px"></div></div></div></header>
 
 <main>
   <section id="dashboard"></section>
@@ -120,7 +125,7 @@
 
 <script>
 const STORAGE_KEY="hausbudget_demo_v1";
-const APP_VERSION="1.9.1";
+const APP_VERSION="1.9.2";
 const VERSION_KEY="hausbudget_app_version";
 const BACKUP_REMINDER_DAYS=14;
 const BACKUP_STORE="backups";
@@ -153,8 +158,8 @@ const HELP_TOPICS={
   reserve:{
     title:"Kostenprognose",
     category:"Budget",
-    text:"Die Kostenprognose zeigt die Summe aus den geplanten beziehungsweise bereits höheren gebuchten Kosten je Budgetposten. Sie dient nur als Überblick über die erwarteten Gesamtkosten.",
-    formula:"Je Posten: max(geplant, gebucht)\nSumme aller Posten = Kostenprognose",
+    text:"Die Kostenprognose entspricht der Summe der voraussichtlichen Kosten aller Budgetposten. Der Filter unter „Posten“ ändert diese Summe nicht.",
+    formula:"Je Posten: höherer Wert aus aktuellem Planbudget oder erwarteten Grundkosten, plus Nachträge, minus separate Gutschriften.\nSumme aller Posten = Kostenprognose",
     example:"Ist ein Posten mit 18.000 € geplant, aber bereits mit 21.500 € gebucht, fließen 21.500 € in die Prognose ein."
   },
   reserveTarget:{
@@ -413,12 +418,16 @@ function postFigures(c){
   const invoiceOpen=rows.reduce((s,x)=>s+nonnegativeCents(openAmount(x)),0);
   const credits=rows.reduce((s,x)=>s+Math.max(0,-commitmentCents(x)),0);
   // Credits enter the forecast. They do not settle an invoice on their own.
-  return {original,basis,forecast,paid,invoiceOpen,credits,amendments,
+  const hasOfferRemainder=rows.some(x=>cents(x.amount)>=0&&(
+    commitmentCents(x)>cents(x.amount)||(!x.finalInvoice&&isAmendment(x)&&amendmentStatus(x)==="offered")
+  ));
+  const fullyPaid=paid>0&&paid>=forecast&&invoiceOpen===0&&!hasOfferRemainder;
+  return {original,basis,forecast,paid,invoiceOpen,credits,amendments,fullyPaid,
     amendmentSum:amendments.reduce((s,x)=>s+commitmentCents(x),0),
     offeredSum:amendments.filter(x=>amendmentStatus(x)==="offered").reduce((s,x)=>s+commitmentCents(x),0),
     over:Math.max(0,forecast-basis),under:Math.max(0,basis-forecast)};
 }
-const forecastTotal=()=>data.categories.reduce((sum,c)=>sum+categoryForecast(c),0);
+const forecastTotal=()=>data.categories.reduce((sum,c)=>sum+cents(categoryForecast(c)),0)/100;
 const freeCapital=()=>Number(data.totalBudget||0)-forecastTotal();
 const plannedBufferTotal=()=>Math.max(0,(Number(data.financingBuffer)||0)+(Number(data.miscReserve)||0));
 const additionalHeadroom=()=>Math.max(0,freeCapital()-plannedBufferTotal());
@@ -626,7 +635,7 @@ function renderDashboard(){
     <div class="grid">
       <div class="metric"><strong>${euro(used)}</strong><span class="muted">Gebuchte Ausgaben</span></div>
       <div class="metric"><strong>${euro(totalAdditionalActual())}</strong><span class="muted">Zusätzliche Nachträge</span></div>
-      <div class="metric"><strong>${euro(forecast)}</strong><span class="muted">Kostenprognose</span></div>
+      <div class="metric" id="hbDashboardForecast"><strong>${euro(forecast)}</strong><span class="muted">Kostenprognose</span></div>
       <div class="metric"><strong>${euro(Math.max(0,free))}</strong><span class="muted">Frei verfügbar</span></div>
     </div>
 
@@ -666,6 +675,14 @@ function renderDashboard(){
       ${loanUsed>data.loanTotal?`<div class="over">⚠ Darlehen ist um ${euro(loanUsed-data.loanTotal)} überschritten.</div>`:""}
     </div></div>`;
 }
+const COMPLETED_POST_FILTER_KEY="hausbudget_hide_paid_posts_v1";
+let hidePaidPosts=localStorage.getItem(COMPLETED_POST_FILTER_KEY)==="1";
+function setHidePaidPosts(hide){
+  hidePaidPosts=hide;
+  localStorage.setItem(COMPLETED_POST_FILTER_KEY,hide?"1":"0");
+  renderCategories();
+  document.getElementById("hbHidePaidPosts")?.focus({preventScroll:true});
+}
 let expandedCategoryId="";
 function toggleCategoryBookings(id){expandedCategoryId=expandedCategoryId===id?"":id;renderCategories()}
 
@@ -676,11 +693,22 @@ function postBar(f){
   return `<div class="hb-track" aria-hidden="true">${part(expected,"expected")}${part(f.over,"overrun")}${f.basis>0?`<i class="hb-marker" style="left:${f.basis/scale*100}%"></i>`:""}</div>`;
 }
 function renderCategories(){
+  const allPosts=data.categories.map(c=>({c,f:postFigures(c)}));
+  const visiblePosts=hidePaidPosts?allPosts.filter(({f})=>!f.fullyPaid):allPosts;
+  const count=visiblePosts.length;
   categories.innerHTML=`
     <div class="section-title"><h2>Budgetposten</h2></div>
+    <div class="card hb-post-filter">
+      <label class="hb-check hb-filter-toggle"><input id="hbHidePaidPosts" type="checkbox" ${hidePaidPosts?"checked":""} onchange="setHidePaidPosts(this.checked)"> Erledigte Posten ausblenden</label>
+      <div class="hb-filter-info" aria-live="polite">
+        <span class="muted" id="hbVisiblePostCount">${count} von ${allPosts.length} Posten sichtbar</span>
+        <span class="hb-filter-total">Kostenprognose (alle Posten): <strong>${euro(forecastTotal())}</strong></span>
+      </div>
+    </div>
     <div class="actions"><button onclick="openCategory()">Posten hinzufügen</button></div>
-    ${data.categories.map(c=>{
-      const f=postFigures(c), effective=effectivePlanned(c);
+    ${!count?`<div class="empty">${allPosts.length?"Keine offenen Posten. Schalte den Filter aus, um alle Posten zu sehen.":"Noch keine Budgetposten angelegt."}</div>`:""}
+    ${visiblePosts.map(({c,f})=>{
+      const effective=effectivePlanned(c);
       const bookings=data.expenses.filter(x=>x.categoryId===c.id).sort((a,b)=>String(b.date||"").localeCompare(String(a.date||"")));
       const expanded=expandedCategoryId===c.id, id=hbArg(c.id);
       return `<article class="card category-card">
@@ -1963,6 +1991,6 @@ function exportCSV(){
 }
 initializeApp();
 </script>
-<!-- HausBudget 1.9.1: Posten und Belege -->
+<!-- HausBudget 1.9.2: Posten und Belege -->
 </body>
 </html>
